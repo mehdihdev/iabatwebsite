@@ -1,6 +1,7 @@
 "use client";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { DURHAM, TRIANGLE_LOCATIONS, type PrayerLocation } from "@/lib/locations";
+import { DEFAULT_HIJRI_OFFSET, fetchHijriOffset, hijriDateFor } from "@/lib/hijri";
 
 // Prayer times come from aladhan.com using the Jafari (Shia Ithna Ashari) method.
 // These parameters are carried over unchanged from the original site — do not edit
@@ -22,7 +23,7 @@ type PrayerName = (typeof PRAYER_NAMES)[number];
 type Timings = Record<PrayerName, string>;
 
 // `scope` ties fetched data to the location + timezone it was fetched for.
-type DayData = { key: string; scope: string; timings: Timings; hijri: string; timezone: string };
+type DayData = { key: string; scope: string; timings: Timings; timezone: string };
 
 type Parts = { y: number; mo: number; d: number; h: number; mi: number; s: number };
 
@@ -97,9 +98,8 @@ async function fetchDay(loc: PrayerLocation, key: string, scope: string): Promis
   const res = await fetch(`https://api.aladhan.com/v1/timings/${key}?${queryFor(loc)}`);
   if (!res.ok) throw new Error(`aladhan responded ${res.status}`);
   const { data } = await res.json();
-  const h = data.date.hijri;
   const timings = Object.fromEntries(PRAYER_NAMES.map((n) => [n, data.timings[n]])) as Timings;
-  return { key, scope, timings, hijri: `${h.day} ${h.month.en} ${h.year} AH`, timezone: data.meta.timezone };
+  return { key, scope, timings, timezone: data.meta.timezone };
 }
 
 function isValidLocation(v: unknown): v is PrayerLocation {
@@ -142,6 +142,7 @@ export function PrayerTimesProvider({ children }: { children: React.ReactNode })
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [locateStatus, setLocateStatus] = useState<LocateStatus>({ state: "idle" });
+  const [hijriOffset, setHijriOffset] = useState(DEFAULT_HIJRI_OFFSET);
 
   useEffect(() => {
     setNow(Date.now());
@@ -205,6 +206,16 @@ export function PrayerTimesProvider({ children }: { children: React.ReactNode })
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `scope` captures location + tz
   }, [todayKey, scope, attempt]);
+
+  // Re-read IABAT's Hijri day adjustment on load and every midnight.
+  useEffect(() => {
+    if (!todayKey) return;
+    let cancelled = false;
+    fetchHijriOffset().then((o) => !cancelled && setHijriOffset(o));
+    return () => {
+      cancelled = true;
+    };
+  }, [todayKey]);
 
   const retry = useCallback(() => setAttempt((a) => a + 1), []);
 
@@ -278,7 +289,9 @@ export function PrayerTimesProvider({ children }: { children: React.ReactNode })
       isNext: i === nextIdx,
     })),
     next,
-    hijriDate: current?.hijri ?? null,
+    // Calculated here rather than taken from aladhan (which runs a day ahead of IABAT),
+    // and keyed to the local calendar day, so it changes at midnight.
+    hijriDate: todayKey ? hijriDateFor(parseKey(todayKey), hijriOffset) : null,
     gregorianDate:
       now === null
         ? null
